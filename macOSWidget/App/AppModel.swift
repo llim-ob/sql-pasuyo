@@ -6,8 +6,36 @@ struct PreparedRequest: Codable, Sendable {
     let title: String
     let operation: String
     let requestDetails: String
-    let requestText: String
-    let issueBody: String
+    var requestText: String
+    var issueBody: String
+    let issueBodyTemplate: String?
+
+    var hasIssueBody: Bool {
+        !issueBody.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+}
+
+struct RequestDraft {
+    var prepared: PreparedRequest
+    var customBody: String?
+
+    var issueBody: String {
+        customBody ?? prepared.issueBodyTemplate?.replacingOccurrences(
+            of: "{the sql generated from python script}", with: prepared.requestText
+        ) ?? prepared.issueBody
+    }
+
+    var publishRequest: PreparedRequest {
+        var request = prepared
+        request.issueBody = issueBody
+        return request
+    }
+}
+
+struct CommentCandidates: Decodable, Identifiable, Sendable {
+    let id: Int
+    let body: String
+    let fileIds: [String]
 }
 
 struct PublishedRequest: Decodable, Sendable {
@@ -18,7 +46,8 @@ struct PublishedRequest: Decodable, Sendable {
 struct TaskResult: Identifiable {
     let id = UUID()
     let link: String
-    var request: PreparedRequest?
+    var draft: RequestDraft?
+    var request: PreparedRequest? { draft?.prepared }
     var error: String?
 }
 
@@ -26,6 +55,8 @@ struct TaskResult: Identifiable {
 final class AppModel {
     var taskLinks = ""
     var selectedOperation = "auto"
+    var linksExpanded = true
+    private(set) var session = UUID()
     var githubToken = Keychain.read("github") ?? ""
     var teamworkToken = Keychain.read("teamwork") ?? ""
     var teamworkUsesAPIKey = UserDefaults.standard.object(forKey: "teamworkAPIKey") as? Bool ?? true
@@ -56,6 +87,20 @@ final class AppModel {
             : "Could not save all credentials to Keychain."
     }
 
+    func resetWorkspace() {
+        session = UUID()
+        taskLinks = ""
+        selectedOperation = "auto"
+        linksExpanded = true
+        results = []
+        selectedResult = nil
+        isGenerating = false
+    }
+
+    func comments(for link: String) async throws -> [CommentCandidates] {
+        try await workflow().run(["--comments-json", link], as: [CommentCandidates].self)
+    }
+
     func generate() {
         guard canGenerate else { return }
         var seen = Set<String>()
@@ -71,24 +116,32 @@ final class AppModel {
         isGenerating = true
         let workflow = workflow()
         let operation = selectedOperation
+        let session = self.session
         Task {
-            defer { isGenerating = false }
             for (index, input) in inputs.enumerated() where input.error == nil {
                 var arguments = ["--preview-json", input.link]
                 if operation != "auto" {
                     arguments += ["--operation", operation]
                 }
                 do {
-                    results[index].request = try await workflow.run(arguments, as: PreparedRequest.self)
+                    let request = try await workflow.run(arguments, as: PreparedRequest.self)
+                    guard self.session == session else { return }
+                    results[index].draft = RequestDraft(prepared: request)
                 } catch {
+                    guard self.session == session else { return }
                     results[index].error = error.localizedDescription
                 }
+            }
+            isGenerating = false
+            if results.allSatisfy({ $0.draft != nil }) {
+                linksExpanded = false
             }
         }
     }
 
     func publish(_ request: PreparedRequest) {
         guard hasGitHubToken, hasTeamworkCredential, !isGenerating, publishingTask == nil,
+              request.hasIssueBody,
               published[request.taskId] == nil else { return }
         publishingTask = request.taskId
         publishErrors[request.taskId] = nil

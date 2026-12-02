@@ -8,7 +8,10 @@ struct ContentView: View {
     @State private var editingCredentials = false
     @State private var showIssueBody = false
     @State private var copiedResult: TaskResult.ID?
+    @State private var copiedIssueTask: String?
     @State private var retryRequest: PreparedRequest?
+    @State private var commentTask: TaskResult?
+    @FocusState private var linksFocused: Bool
 
     private let accent = Color(red: 0.03, green: 0.43, blue: 0.39)
     private var highlight: Color {
@@ -19,14 +22,30 @@ struct ContentView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            composer
+            if model.linksExpanded {
+                composer
+            } else {
+                HStack {
+                    let count = model.results.count
+                    Text("\(count) Teamwork \(count == 1 ? "task" : "tasks") · \(operationLabel(model.selectedOperation))")
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Edit links") {
+                        model.linksExpanded = true
+                        linksFocused = true
+                    }
+                }
+            }
+
             if model.results.isEmpty {
                 emptyWorkspace
             } else {
                 HStack(spacing: 0) {
-                    taskList
-                    Divider()
-                    if let result = model.results.first(where: { $0.id == model.selectedResult }) {
+                    if model.results.count > 1 {
+                        taskList
+                        Divider()
+                    }
+                    if let result = selected {
                         detail(result)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                     } else {
@@ -37,10 +56,28 @@ struct ContentView: View {
                 .background(panel)
                 .clipShape(.rect(cornerRadius: 14))
                 .overlay { RoundedRectangle(cornerRadius: 14).strokeBorder(.separator.opacity(0.6)) }
+
+                if let request = selected?.draft?.publishRequest {
+                    publishingFooter(request)
+                }
             }
         }
         .padding(22)
         .background(Color(nsColor: .windowBackgroundColor))
+        .background(WorkspaceCloseObserver { model.resetWorkspace() })
+        .defaultFocus($linksFocused, true)
+        .onChange(of: model.session) {
+            commentTask = nil
+            retryRequest = nil
+            showIssueBody = false
+            copiedResult = nil
+            copiedIssueTask = nil
+            linksFocused = true
+        }
+        .onChange(of: model.selectedResult) {
+            copiedResult = nil
+            copiedIssueTask = nil
+        }
         .toolbar {
             Button("Template documentation", systemImage: "book") {
                 openWindow(id: "template-guide")
@@ -52,6 +89,9 @@ struct ContentView: View {
         .sheet(isPresented: $editingCredentials) {
             credentials
         }
+        .sheet(item: $commentTask) { task in
+            CommentReview(model: model, task: task)
+        }
         .alert("Retry issue creation?", isPresented: Binding(
             get: { retryRequest != nil },
             set: { if !$0 { retryRequest = nil } }
@@ -61,6 +101,10 @@ struct ContentView: View {
         } message: { _ in
             Text("Check GitHub for an existing issue for this task before retrying.")
         }
+    }
+
+    private var selected: TaskResult? {
+        model.results.first { $0.id == model.selectedResult }
     }
 
     private var composer: some View {
@@ -91,6 +135,8 @@ struct ContentView: View {
 
             ZStack(alignment: .topLeading) {
                 TextEditor(text: $model.taskLinks)
+                    .focused($linksFocused)
+                    .disabled(model.isGenerating)
                     .font(.system(.body, design: .monospaced))
                     .scrollContentBackground(.hidden)
                     .padding(7)
@@ -120,6 +166,7 @@ struct ContentView: View {
                     Text("Reload and delete").tag("reload-delete")
                 }
                 .fixedSize()
+                .disabled(model.isGenerating)
 
                 Spacer()
                 if !model.hasTeamworkCredential {
@@ -224,13 +271,17 @@ struct ContentView: View {
     private func resultSubtitle(_ result: TaskResult) -> String {
         if result.error != nil { return "Preview unavailable" }
         guard let request = result.request else { return "Queued or generating" }
+        if model.published[request.taskId]?.tagError != nil { return "Issue created · tagging failed" }
         if model.published[request.taskId] != nil { return "Issue created" }
+        if model.publishingTask == request.taskId { return "Publishing…" }
+        if model.publishErrors[request.taskId] != nil { return "Check GitHub before retrying" }
         return "#\(request.taskId) · \(operationLabel(request.operation))"
     }
 
     @ViewBuilder
     private func detail(_ result: TaskResult) -> some View {
-        if let request = result.request {
+        if let draft = result.draft {
+            let request = draft.prepared
             VStack(alignment: .leading, spacing: 13) {
                 VStack(alignment: .leading, spacing: 5) {
                     Text(request.title)
@@ -245,6 +296,9 @@ struct ContentView: View {
                         }
                         Text(operationLabel(request.operation))
                             .foregroundStyle(.secondary)
+                        Spacer()
+                        Button("Review comments", systemImage: "bubble.left") { commentTask = result }
+                            .disabled(!model.hasTeamworkCredential)
                     }
                     .font(.caption.weight(.medium))
                 }
@@ -264,6 +318,7 @@ struct ContentView: View {
                             NSPasteboard.general.clearContents()
                             if NSPasteboard.general.setString(request.requestText, forType: .string) {
                                 copiedResult = result.id
+                                copiedIssueTask = nil
                             }
                         }
                         .buttonStyle(.borderless)
@@ -271,22 +326,28 @@ struct ContentView: View {
                     }
                     .padding(10)
                     Divider()
-                    ScrollView([.horizontal, .vertical]) {
-                        Text(verbatim: showIssueBody ? request.issueBody : request.requestText)
-                            .font(.system(.callout, design: .monospaced))
-                            .lineSpacing(4)
-                            .textSelection(.enabled)
-                            .padding(14)
+                    if showIssueBody && draft.customBody != nil {
+                        HStack {
+                            Text("Custom body").foregroundStyle(.secondary)
+                            Spacer()
+                            Button("Rebuild from request") {
+                                updateDraft(result.id) { $0.customBody = nil }
+                            }
+                        }
+                        .padding(10)
+                        Divider()
                     }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                    .background(inset)
-                    .id(showIssueBody)
+                    TextEditor(text: editorText(for: result))
+                        .font(.system(.callout, design: .monospaced))
+                        .scrollContentBackground(.hidden)
+                        .padding(8)
+                        .background(inset)
+                        .accessibilityLabel(showIssueBody ? "GitHub issue body" : "Request text")
+                        .id(showIssueBody)
                 }
                 .clipShape(.rect(cornerRadius: 9))
                 .overlay { RoundedRectangle(cornerRadius: 9).strokeBorder(.separator.opacity(0.6)).allowsHitTesting(false) }
                 .id(result.id)
-
-                publishingFooter(request)
             }
             .padding(16)
         } else if let error = result.error {
@@ -307,6 +368,30 @@ struct ContentView: View {
         }
     }
 
+    private func editorText(for result: TaskResult) -> Binding<String> {
+        let editingBody = showIssueBody
+        return Binding {
+            guard let draft = model.results.first(where: { $0.id == result.id })?.draft else { return "" }
+            return editingBody ? draft.issueBody : draft.prepared.requestText
+        } set: { text in
+            copiedResult = nil
+            updateDraft(result.id) { draft in
+                if editingBody {
+                    if text != draft.issueBody { draft.customBody = text }
+                } else {
+                    draft.prepared.requestText = text
+                }
+            }
+        }
+    }
+
+    private func updateDraft(_ id: TaskResult.ID, _ update: (inout RequestDraft) -> Void) {
+        guard let index = model.results.firstIndex(where: { $0.id == id }),
+              var draft = model.results[index].draft else { return }
+        update(&draft)
+        model.results[index].draft = draft
+    }
+
     private func publishingFooter(_ request: PreparedRequest) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
@@ -314,8 +399,25 @@ struct ContentView: View {
                     Button("Set up GitHub", systemImage: "key") { editingCredentials = true }
                         .buttonStyle(.link)
                 }
+                if model.published[request.taskId] == nil && model.hasGitHubToken
+                    && model.hasTeamworkCredential && !model.isGenerating
+                    && model.publishingTask == nil && model.publishErrors[request.taskId] == nil {
+                    Text(request.hasIssueBody ? "Ready to publish" : "Enter a GitHub issue body")
+                        .foregroundStyle(.secondary)
+                }
                 Spacer()
                 if let published = model.published[request.taskId] {
+                    let copied = copiedIssueTask == request.taskId
+                    Button(copied ? "Copied" : "Copy issue link",
+                           systemImage: copied ? "checkmark" : "doc.on.doc") {
+                        NSPasteboard.general.clearContents()
+                        if NSPasteboard.general.setString(published.issueUrl.absoluteString, forType: .string) {
+                            copiedIssueTask = request.taskId
+                            copiedResult = nil
+                        }
+                    }
+                    .buttonStyle(.bordered)
+
                     Link(destination: published.issueUrl) {
                         Label("Open created issue", systemImage: "arrow.up.right.square")
                     }
@@ -330,7 +432,8 @@ struct ContentView: View {
                     }
                     .buttonStyle(.bordered)
                     .disabled(!model.hasGitHubToken || !model.hasTeamworkCredential
-                        || model.isGenerating || model.publishingTask != nil)
+                        || model.isGenerating || model.publishingTask != nil
+                        || !request.hasIssueBody)
                 }
             }
             if let taggingError = model.published[request.taskId]?.tagError {
@@ -370,10 +473,110 @@ struct ContentView: View {
 
     private func operationLabel(_ operation: String) -> String {
         switch operation {
+        case "auto": "Automatic"
         case "replace-blob": "Replace blob"
         case "reload-delete": "Reload and delete"
         case "ccs-delete": "CCS delete"
         default: operation.capitalized
         }
+    }
+}
+
+private struct CommentReview: View {
+    let model: AppModel
+    let task: TaskResult
+    @Environment(\.dismiss) private var dismiss
+    @State private var groups: [CommentCandidates]?
+    @State private var error: String?
+    @State private var copied: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("Review comments").font(.headline)
+                Spacer()
+                Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
+            }
+            if let error {
+                Text(error).foregroundStyle(.secondary).textSelection(.enabled)
+            } else if let groups {
+                if groups.isEmpty {
+                    Text("No candidate file IDs found in the comments.")
+                        .foregroundStyle(.secondary)
+                } else {
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 16) {
+                            ForEach(groups) { group in
+                                VStack(alignment: .leading, spacing: 8) {
+                                    Text("Comment #\(String(group.id))").font(.subheadline.weight(.semibold))
+                                    Text(group.body).font(.callout).textSelection(.enabled)
+                                    let key = String(group.id)
+                                    Button(copied == key ? "Copied" : "Copy IDs", systemImage: "doc.on.doc") {
+                                        copy(group.fileIds.joined(separator: ", "), key: key)
+                                    }
+                                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 105))], alignment: .leading) {
+                                        ForEach(group.fileIds, id: \.self) { id in
+                                            let key = "\(group.id)-\(id)"
+                                            Button(copied == key ? "Copied" : id, systemImage: "doc.on.doc") {
+                                                copy(id, key: key)
+                                            }
+                                            .accessibilityLabel("Copy file ID \(id)")
+                                        }
+                                    }
+                                }
+                                Divider()
+                            }
+                        }
+                    }
+                    .frame(height: 310)
+                }
+            } else {
+                ProgressView("Loading comments…")
+            }
+        }
+        .padding(20)
+        .frame(width: 560)
+        .task {
+            let session = model.session
+            do {
+                let response = try await model.comments(for: task.link)
+                guard !Task.isCancelled, model.session == session else { return }
+                groups = response
+            } catch {
+                guard !Task.isCancelled, model.session == session else { return }
+                self.error = "Could not load Teamwork comments. \(error.localizedDescription)"
+            }
+        }
+    }
+
+    private func copy(_ text: String, key: String) {
+        NSPasteboard.general.clearContents()
+        if NSPasteboard.general.setString(text, forType: .string) { copied = key }
+    }
+}
+
+private struct WorkspaceCloseObserver: NSViewRepresentable {
+    let onClose: () -> Void
+
+    func makeNSView(context: Context) -> Observer { Observer() }
+
+    func updateNSView(_ view: Observer, context: Context) {
+        view.onClose = onClose
+    }
+
+    final class Observer: NSView {
+        var onClose: (() -> Void)?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            NotificationCenter.default.removeObserver(self)
+            if let window {
+                NotificationCenter.default.addObserver(
+                    self, selector: #selector(windowWillClose), name: NSWindow.willCloseNotification, object: window
+                )
+            }
+        }
+
+        @objc private func windowWillClose(_ notification: Notification) { onClose?() }
     }
 }

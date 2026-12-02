@@ -45,6 +45,7 @@ struct SQLPasuyoApp: App {
         guard url.scheme == "sqlpasuyo", url.host == "submit" else { return }
         if let link = URLComponents(url: url, resolvingAgainstBaseURL: false)?
             .queryItems?.first(where: { $0.name == "url" })?.value {
+            model.resetWorkspace()
             model.taskLinks = link
         }
         showWorkspace()

@@ -168,6 +168,12 @@ def filename_pairs(text: str) -> list[tuple[str, str]]:
     return [(source, destination)] if source and destination else []
 
 
+FILE_ID_PATTERN = re.compile(
+    r"(?<![A-Za-z0-9_.-])(\d{7})"
+    r"(?=$|[\s,;:&!?()\[\]{}\"']|\.(?=\s|$))"
+)
+
+
 def extract_task(task_id: str, payload: dict) -> dict:
     data = payload.get("task", payload)
     if not isinstance(data, dict):
@@ -219,11 +225,7 @@ def extract_task(task_id: str, payload: dict) -> dict:
 
     # Fallback: scan the entire source text for any standalone 7-digit numbers
     # that haven't already been captured, treating them as file IDs.
-    file_id_pattern = (
-        r"(?<![A-Za-z0-9_.-])(\d{7})"
-        r"(?=$|[\s,;:&!?()\[\]{}\"']|\.(?=\s|$))"
-    )
-    for match in re.finditer(file_id_pattern, source_text):
+    for match in FILE_ID_PATTERN.finditer(source_text):
         candidate = match.group(1)
         if candidate not in file_ids:
             file_ids.append(candidate)
@@ -283,6 +285,28 @@ def fetch_task(task_id: str) -> dict:
             enriched_payload = enriched_data
         return extract_task(task_id, enriched_payload)
     return task
+
+
+def comment_candidates(task_id: str) -> list[dict]:
+    groups = []
+    page = 1
+    while True:
+        payload = teamwork_get(f"/projects/api/v3/tasks/{task_id}/comments.json?page={page}")
+        comments = payload.get("comments")
+        if comments is None and "comments" in payload:
+            comments = []
+        if not isinstance(comments, list):
+            raise RuntimeError("Teamwork returned an unexpected comment response")
+        for comment in comments:
+            if comment.get("deleted"):
+                continue
+            body = text_value(first_value(comment, "htmlBody", "body"))
+            ids = list(dict.fromkeys(FILE_ID_PATTERN.findall(body)))
+            if ids:
+                groups.append({"id": comment["id"], "body": body, "file_ids": ids})
+        if not payload.get("meta", {}).get("page", {}).get("hasMore"):
+            return groups
+        page += 1
 
 
 def analyze_reload_delete(task: dict) -> dict:
@@ -1020,9 +1044,13 @@ def render_reference_template(task: dict) -> str:
     return f"```sql\n{template.strip()}\n```"
 
 
-def render_issue_body(task: dict, request_text: str) -> str:
+def issue_body_template(task: dict) -> str:
     template = (BASE_DIR / "sql_request.txt").read_text(encoding="utf-8")
-    return template.replace("{teamwork_link}", task["link"]).replace(
+    return template.replace("{teamwork_link}", task["link"])
+
+
+def render_issue_body(task: dict, request_text: str) -> str:
+    return issue_body_template(task).replace(
         "{the sql generated from python script}", request_text
     )
 
@@ -1107,6 +1135,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Create a GitHub issue from a Teamwork COMREC task")
     parser.add_argument("teamwork_link", nargs="?", help="Teamwork task URL")
     app_mode = parser.add_mutually_exclusive_group()
+    app_mode.add_argument("--comments-json", action="store_true", help="Read candidate file IDs from task comments")
     app_mode.add_argument("--preview-json", action="store_true", help="Prepare a request as JSON")
     app_mode.add_argument(
         "--publish-json", action="store_true", help="Publish a prepared request read from stdin"
@@ -1197,9 +1226,15 @@ def main() -> int:
             parser.error("--fileid must be a positive integer")
 
     try:
+        if args.comments_json:
+            task_id = parse_teamwork_link(args.teamwork_link)["task_id"]
+            print(json.dumps(comment_candidates(task_id)))
+            return 0
         task, request_text = prepare_request(args)
         if args.preview_json:
+            template = issue_body_template(task)
             print(json.dumps({
+                "issue_body_template": template,
                 "task_id": task["task_id"].lstrip("0") or "0",
                 "title": task["title"],
                 "operation": (
@@ -1209,7 +1244,7 @@ def main() -> int:
                 ),
                 "request_details": task["request_details"],
                 "request_text": request_text,
-                "issue_body": render_issue_body(task, request_text),
+                "issue_body": template.replace("{the sql generated from python script}", request_text),
             }))
             return 0
         add_teamwork_tags(task)

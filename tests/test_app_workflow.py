@@ -1,10 +1,11 @@
 import io
 import json
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from unittest.mock import patch
 
 import auto
+from requests.exceptions import RequestException
 
 
 LINK = "https://objectbright.teamwork.com/app/tasks/123"
@@ -40,7 +41,12 @@ class AppWorkflowTests(unittest.TestCase):
             (auto.TEMPLATE_DIR / "ai_reload.txt").read_text().splitlines()[0],
             preview["request_text"],
         )
-        self.assertIn(preview["request_text"], preview["issue_body"])
+        self.assertEqual(
+            preview["issue_body_template"].replace(
+                "{the sql generated from python script}", preview["request_text"]
+            ),
+            preview["issue_body"],
+        )
         github.assert_not_called()
         tag.assert_not_called()
 
@@ -56,13 +62,50 @@ class AppWorkflowTests(unittest.TestCase):
             preview = self.run_cli("--preview-json", LINK)
         self.assertEqual(preview["operation"], "reload-delete")
 
+    def test_comment_candidates_keep_reload_and_qa_ids_in_separate_source_groups(self):
+        pages = [
+            {"comments": [{"id": 14270168, "htmlBody": (
+                "<p>Please add the following file IDs for reload.</p>"
+                "<p>2808887</p><p>2808309</p><p>2808297</p>"
+            )}], "meta": {"page": {"hasMore": True}}},
+            {"comments": [
+                {"id": 14287356, "body": "QA Testing. File ID: 1649328, 1649329, 1649330"},
+                {"id": 14287455, "body": "Adapter 680 is confirmed."},
+            ]},
+        ]
+        with patch.object(auto, "teamwork_get", side_effect=pages) as get, patch.object(
+            auto, "prepare_request"
+        ) as prepare, patch.object(auto, "post_github_issue") as publish:
+            groups = self.run_cli("--comments-json", LINK)
+
+        self.assertEqual([(group["id"], group["file_ids"]) for group in groups], [
+            (14270168, ["2808887", "2808309", "2808297"]),
+            (14287356, ["1649328", "1649329", "1649330"]),
+        ])
+        self.assertIn("QA Testing", groups[1]["body"])
+        self.assertEqual([call.args[0] for call in get.call_args_list], [
+            "/projects/api/v3/tasks/123/comments.json?page=1",
+            "/projects/api/v3/tasks/123/comments.json?page=2",
+        ])
+        prepare.assert_not_called()
+        publish.assert_not_called()
+
+    def test_comment_lookup_reports_failure_without_json(self):
+        out, err = io.StringIO(), io.StringIO()
+        with patch("sys.argv", ["auto.py", "--comments-json", LINK]), patch.object(
+            auto, "teamwork_get", side_effect=RequestException("Service unavailable")
+        ), redirect_stdout(out), redirect_stderr(err):
+            self.assertEqual(auto.main(), 1)
+        self.assertEqual(out.getvalue(), "")
+        self.assertIn("Service unavailable", err.getvalue())
+
     def test_publish_submits_reviewed_body_and_then_tags(self):
         for tag_error in (None, RuntimeError("Tagging unavailable")):
             with self.subTest(tag_error=tag_error):
                 preview = {
                     "task_id": "123",
                     "title": "Reload file",
-                    "issue_body": "The exact reviewed body",
+                    "issue_body": "  The exact reviewed body\n\n",
                     "request_details": "For Reload / BLOB Update",
                 }
                 with patch.dict("os.environ", {"GITHUB_TOKEN": "test"}), patch.object(

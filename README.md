@@ -43,17 +43,27 @@ to other Macs, the app and extension need Developer ID signing and notarization.
 1. Open **Credentials**, select **API key** or **OAuth token**, and enter your Teamwork credential.
    Enter a GitHub token if you intend to publish issues. Choose **Save credentials** to store them
    in macOS Keychain.
-2. Paste one or more Objectbright Teamwork task URLs, separated by spaces or new lines. Choose
-   **Generate previews** or press **Command–Return**. **Automatic** reads each task's description
-   and fields to choose the template. Choosing another **Operation** applies it to the whole batch.
-   Repeated task links are processed once, and input or lookup errors appear on the affected rows.
-3. Select a result in the **Tasks** list. Switch between **Request text** and **GitHub issue body**
-   in the preview pane. Choose **Copy request**
-   to copy the generated template text. Generation only reads task data and performs the usual
-   lookups.
-4. Choose **Create GitHub issue** on a reviewed result to publish that issue and apply the Teamwork
-   tags. The result shows the issue link and any tagging error. If issue creation cannot be
-   confirmed, check GitHub for an existing issue before retrying.
+2. The workspace opens with the cursor in the link form. Paste one or more Objectbright Teamwork
+   task URLs separated by spaces or new lines, then choose **Generate previews** or press
+   **Command–Return**. **Automatic** chooses a template from each task's description and fields.
+   Choosing another **Operation** applies it to the whole batch. Repeated task links are processed
+   once. After successful generation, use **Edit links** to reopen the form.
+3. A single task uses the full editor width. For a batch, use the **Tasks** sidebar to switch
+   between drafts and check each task's status. Edit **Request text** or **GitHub issue body**.
+   **Copy request** copies your current request text. Request edits update the GitHub body until
+   you edit that body directly. **Custom body** marks those edits, and **Rebuild from request**
+   replaces them with a body generated from the current request.
+4. Open **Review comments** to see candidate file IDs grouped under their source comments. You can
+   copy one ID or the whole group, then paste the IDs you choose into the request.
+5. Choose **Create GitHub issue** in the footer to publish the exact text in the GitHub body
+   editor and apply the Teamwork tags. A blank body disables publishing. Use **Copy issue link**
+   or **Open created issue** after publishing. The footer also shows any tagging error.
+   If issue creation cannot be confirmed, check GitHub for an existing issue before retrying.
+
+Closing the workspace clears links and drafts. Minimizing it or switching apps keeps them.
+Publishing already underway can finish after closing the window. Generate a preview for the same
+task to see its publish result during the current app session. A deep link carrying a task URL
+opens a fresh, prefilled form.
 
 Use **Template documentation** to see the supported templates and their placeholders. The app reads
 Oracle and Qwen settings from the checkout's `.env`. AIMSPRD lookups that use Thick mode still
