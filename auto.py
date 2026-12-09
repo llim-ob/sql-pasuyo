@@ -168,6 +168,11 @@ def filename_pairs(text: str) -> list[tuple[str, str]]:
     return [(source, destination)] if source and destination else []
 
 
+def is_replace_blob_request(text: str) -> bool:
+    """Return whether text asks to replace one or more blobs."""
+    return bool(re.search(r"\breplace[\s-]+blobs?\b", text, re.IGNORECASE))
+
+
 FILE_ID_PATTERN = re.compile(
     r"(?<![A-Za-z0-9_.-])(\d{7})"
     r"(?=$|[\s,;:&!?()\[\]{}\"']|\.(?=\s|$))"
@@ -312,7 +317,7 @@ def comment_candidates(task_id: str) -> list[dict]:
 def analyze_reload_delete(task: dict) -> dict:
     """Keep file IDs scoped to the action that introduces them."""
     action_pattern = re.compile(
-        r"\b(reload|reprocess|retry|rerun|re-run|replace[\s-]+blob|"
+        r"\b(reload|reprocess|retry|rerun|re-run|replace[\s-]+blobs?|"
         r"delete|deletion|remove)\b",
         re.IGNORECASE,
     )
@@ -348,7 +353,7 @@ def analyze_reload_delete(task: dict) -> dict:
         "rename_to": "",
         "request_details": (
             "For Reload / BLOB Update"
-            if re.search(r"\breplace[\s-]+blob\b", f"{task['title']}\n{task['description']}", re.IGNORECASE)
+            if is_replace_blob_request(f"{task['title']}\n{task['description']}")
             else "For Reload"
         ),
         "rationale": "Matched reload and delete instructions with separate file ID lists.",
@@ -373,6 +378,9 @@ def analyze_task_hardcoded(task: dict) -> dict:
     def has_reload(words: list[str]) -> bool:
         return has_any(words, {"reload", "reprocess", "retry", "rerun"}) or has_phrase(words, ("re", "-", "run"))
 
+    def has_replace_blob(words: list[str]) -> bool:
+        return has_phrase(words, ("replace", "blob")) or has_phrase(words, ("replace", "blobs"))
+
     def has_filename_change(words: list[str]) -> bool:
         return (
             has_any(words, {"rename", "renamed"})
@@ -393,7 +401,7 @@ def analyze_task_hardcoded(task: dict) -> dict:
         }
 
     if has_any(all_words, {"delete", "deletion", "remove"}) and (
-        has_reload(all_words) or has_phrase(all_words, ("replace", "blob"))
+        has_reload(all_words) or has_replace_blob(all_words)
     ):
         return analyze_reload_delete(task)
 
@@ -403,13 +411,13 @@ def analyze_task_hardcoded(task: dict) -> dict:
         operation = "delete"
     elif has_any(title_words, {"rename", "renamed"}) or has_phrase(title_words, ("change", "filename")):
         operation = "rename"
-    elif has_phrase(title_words, ("replace", "blob")) and has_rename_pair:
+    elif has_replace_blob(title_words) and has_rename_pair:
         operation = "rename"
     elif has_reload(title_words):
         operation = "reload"
     elif has_any(description_words, {"rename", "renamed"}) or has_phrase(description_words, ("change", "filename")):
         operation = "rename"
-    elif has_phrase(description_words, ("replace", "blob")) and has_rename_pair:
+    elif has_replace_blob(description_words) and has_rename_pair:
         operation = "rename"
     elif any(
         description_words[index] in {"delete", "deletion", "remove"}
@@ -423,7 +431,7 @@ def analyze_task_hardcoded(task: dict) -> dict:
         operation = "reload"
 
     replace_blob_request = operation == "reload" and bool(
-        re.search(r"\breplace[\s-]+blob\b", source_text, re.IGNORECASE)
+        is_replace_blob_request(source_text)
     )
 
     return {
@@ -520,7 +528,7 @@ def analyze_task(task: dict, operation: str | None = None) -> dict:
     if operation != "rename":
         rename_to = ""
     replace_blob_request = operation == "reload" and bool(
-        re.search(r"\breplace[\s-]+blob\b", f"{task['title']}\n{task['description']}", re.IGNORECASE)
+        is_replace_blob_request(f"{task['title']}\n{task['description']}")
     )
     return {
         "operation": operation,

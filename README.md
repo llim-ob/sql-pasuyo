@@ -150,6 +150,14 @@ description should include:
 - Feed ID, for example `Feed ID: 396` or `Feed 396`
 - Adapter ID, for example `Adapter ID: 396`
 - File ID, for example `File ID: 2756788`, `File (2756788)`, `File 2756788`, `blob for 2756788`, or a line such as `2780005 - 09/23/2026`
+- Replace-blob requests can use plural wording and dated file-ID lines, for example:
+
+  ```text
+  Please replace blobs - Check Status
+  2813962 - 11/13/2026
+  &
+  2813964 - 10/30/2026
+  ```
 
 For a rename request, include both filenames:
 
@@ -355,7 +363,7 @@ operation flag is added to the launcher command.
 
 For reload, replace-blob, delete, and rename requests, the script adds the
 `SQL Request` tag to the Teamwork task. Replace-blob requests (selected with
-`--replace-blob` or identified from `replace blob` wording) also receive the
+`--replace-blob` or identified from `replace blob`/`replace blobs` wording) also receive the
 `BLOB Update` tag. Existing Teamwork tags are preserved. Tagging happens before
 the GitHub issue is created.
 
