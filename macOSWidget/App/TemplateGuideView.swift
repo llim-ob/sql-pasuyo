@@ -40,6 +40,12 @@ struct TemplateGuideView: View {
             description: "Backs up and deletes the requested rows using existing backup tables."
         ),
         TemplateReference(
+            id: "delete_check.txt",
+            title: "Delete (CHECK workflow file)",
+            operation: "Delete, automatic CHECK mode",
+            description: "Backs up and deletes the carrier_file_workflow row when the file is absent from ecs_header and its process status contains CHECK."
+        ),
+        TemplateReference(
             id: "ccs_delete.txt",
             title: "CCS duplicate removal",
             operation: "CCS delete (automatic classification)",

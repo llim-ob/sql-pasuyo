@@ -381,8 +381,12 @@ The URL must contain a numeric task ID in the `/tasks/<id>` path.
 For a normal delete request, the command automatically queries
 `ecs_header.Detail_table`, then checks whether `<Detail_table>_DELETED` exists.
 It uses the INSERT template when that table exists and the CREATE template
-otherwise. The lookup is read-only, so no delete or backup SQL is executed by
-`auto.py`.
+otherwise. If the file is absent from `ecs_header`, it checks
+`carrier_file_workflow.processstatus`. A status containing `CHECK` uses the
+CHECK workflow template, which deletes only the `carrier_file_workflow` row.
+It first backs up that row in `carrier_file_workflow_deleted`. The template
+does not reference `ecs_header` or a detail table. The lookup is read-only, so
+no delete or backup SQL is executed by `auto.py`.
 
 ### Combined reload and delete requests
 
@@ -541,6 +545,7 @@ Operation templates are stored in `template/`:
 | Rename | `template/rename.txt` |
 | Delete mode 1 | `template/delete1.txt` |
 | Delete mode 2 | `template/delete2.txt` |
+| Delete CHECK workflow file | `template/delete_check.txt` when the file is absent from `ecs_header` and its workflow status contains `CHECK` |
 | CCS delete | `template/ccs_delete.txt` |
 
 The selected template is filled with:
@@ -635,8 +640,11 @@ Add feed, adapter, and file IDs to the Teamwork title or description. Rename req
 ### Delete mode lookup error
 
 Delete mode is selected automatically from `ecs_header.Detail_table` and the
-corresponding `<Detail_table>_DELETED` table. Check the read-only Oracle settings
-in `.env`, including `DB_ORACLE_CLIENT_LIB` when Thick mode is required.
+corresponding `<Detail_table>_DELETED` table. If the file is not in
+`ecs_header`, SQL Pasuyo checks `carrier_file_workflow.processstatus` and uses
+the CHECK workflow template when the status contains `CHECK`. Check the
+read-only Oracle settings in `.env`, including `DB_ORACLE_CLIENT_LIB` when
+Thick mode is required.
 
 ### GitHub API error
 

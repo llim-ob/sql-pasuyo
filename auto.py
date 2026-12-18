@@ -544,7 +544,7 @@ def analyze_task(task: dict, operation: str | None = None) -> dict:
 
 
 def resolve_delete_mode(task: dict) -> dict:
-    """Select CREATE or INSERT from the target detail table's deleted table."""
+    """Select the appropriate delete template from read-only Oracle lookups."""
     if task["operation"] == "ccs-delete":
         return task
     if task["operation"] == "reload-delete":
@@ -606,6 +606,7 @@ def resolve_delete_mode(task: dict) -> dict:
 
     connection = None
     detail_tables = set()
+    check_file_ids = []
     try:
         dsn = oracledb.makedsn(
             required["DB_HOST"],
@@ -632,8 +633,18 @@ def resolve_delete_mode(task: dict) -> dict:
                 )
                 row = cursor.fetchone()
                 if not row or not row[0]:
+                    cursor.execute(
+                        "SELECT processstatus FROM carrier_file_workflow WHERE fileid = :file_id",
+                        file_id=numeric_file_id,
+                    )
+                    workflow_row = cursor.fetchone()
+                    process_status = str(workflow_row[0] or "") if workflow_row else ""
+                    if "CHECK" in process_status.upper():
+                        check_file_ids.append(str(file_id))
+                        continue
                     raise RuntimeError(
-                        f"No detail table found in ecs_header for file ID {file_id}"
+                        f"No detail table found in ecs_header for file ID {file_id} "
+                        "and carrier_file_workflow.processstatus is not CHECK"
                     )
                 detail_table = str(row[0]).strip().upper()
                 if not re.fullmatch(r"(?:ECS|EPS)_DETAIL_TYPE\d+", detail_table):
@@ -641,6 +652,17 @@ def resolve_delete_mode(task: dict) -> dict:
                         f"Invalid detail table for file ID {file_id}: {row[0]}"
                     )
                 detail_tables.add(detail_table)
+
+            if check_file_ids and detail_tables:
+                raise ValueError(
+                    "Delete file IDs cannot mix CHECK workflow files with ecs_header files"
+                )
+            if check_file_ids:
+                return {
+                    **task,
+                    "delete_mode": "check",
+                    "detail_table": "",
+                }
 
             if len(detail_tables) != 1:
                 raise ValueError(
@@ -1023,15 +1045,16 @@ def render_reference_template(task: dict) -> str:
             for file_id, (_, filename) in zip(task["file_ids"], rename_pairs)
         )
     delete_mode = task.get("delete_mode", "")
-    if task["operation"] == "delete" and delete_mode not in {"1", "2"}:
+    if task["operation"] == "delete" and delete_mode not in {"1", "2", "check"}:
         raise ValueError("delete mode must be resolved before rendering")
-    template_name = (
-        "ccs_delete.txt"
-        if task["operation"] == "ccs-delete"
-        else f"delete{delete_mode}.txt"
-        if task["operation"] == "delete"
-        else f"{task['operation']}.txt"
-    )
+    if task["operation"] == "ccs-delete":
+        template_name = "ccs_delete.txt"
+    elif task["operation"] == "delete" and delete_mode == "check":
+        template_name = "delete_check.txt"
+    elif task["operation"] == "delete":
+        template_name = f"delete{delete_mode}.txt"
+    else:
+        template_name = f"{task['operation']}.txt"
     if task["operation"] == "reload" and task.get("is_ai_adapter", False):
         template_name = "ai_reload.txt"
     template = (TEMPLATE_DIR / template_name).read_text(encoding="utf-8")

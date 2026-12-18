@@ -1,0 +1,10 @@
+Request Details: For Delete
+
+Feedid: {feed_id}
+Adapter: {adapter_id}
+
+-- The file is still in CHECK status and has no processed header or detail row.
+INSERT INTO carrier_file_workflow_deleted (SELECT * FROM carrier_file_workflow WHERE fileid IN ({fileids}));
+
+DELETE FROM carrier_file_workflow WHERE fileid IN ({fileids});
+commit;
